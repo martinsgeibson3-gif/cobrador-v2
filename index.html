@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CobradorApp — Atualizado</title>
+<meta name="theme-color" content="#0f1724">
+<style>
+:root{--bg:#0f1724;--card:#0b1220;--accent:#06b6d4;--muted:#94a3b8}
+*{box-sizing:border-box;font-family:Inter,system-ui,Arial}
+body{margin:0;background:linear-gradient(180deg,#071024 0%, #07182a 100%);color:#e6eef6;padding:20px}
+.container{max-width:1100px;margin:0 auto}
+header{display:flex;justify-content:space-between;align-items:center}
+h1{margin:0;font-size:20px}
+.card{background:var(--card);padding:14px;border-radius:12px;margin-top:12px}
+label{display:block;color:var(--muted);margin-top:8px}
+input,select,button,textarea{width:100%;padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);background:transparent;color:inherit}
+.row{display:flex;gap:8px}
+.metric-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:10px}
+.metric{background:rgba(255,255,255,0.02);padding:12px;border-radius:8px;cursor:pointer}
+.table{width:100%;margin-top:10px;border-collapse:collapse}
+.table th,.table td{padding:8px;border-bottom:1px solid rgba(255,255,255,0.03);text-align:left}
+.modal{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,0.6);z-index:999}
+.modal .box{background:var(--card);padding:12px;border-radius:8px;width:90%;max-width:800px}
+.toast{position:fixed;right:18px;bottom:18px;background:#071827;padding:10px;border-radius:8px}
+</style>
+</head>
+<body>
+<div class="container">
+  <header><h1>CobradorApp</h1><div><button id="btnNotify">Notificações</button></div></header>
+
+  <div class="card">
+    <h3>Nova dívida</h3>
+    <label>Nome</label><input id="name">
+    <label>Valor (R$)</label><input id="principal" type="number" step="0.01">
+    <label>Data do empréstimo</label><input id="loanDate" type="date">
+    <label>Data de vencimento</label><input id="dueDate" type="date">
+    <label>Juros inicial (%)</label><input id="interest" type="number" value="30">
+    <label>Tipo</label>
+    <select id="debtType"><option value="single">Única</option><option value="parcel">Parcelada</option></select>
+    <div id="parcelOptions" style="display:none">
+      <label>Nº parcelas</label><input id="parcelCount" type="number" min="2" value="2">
+      <label>Intervalo (dias)</label><select id="parcelInterval"><option value="30">30</option><option value="15">15</option><option value="7">7</option></select>
+    </div>
+    <label>Observação</label><input id="note">
+    <div class="row" style="margin-top:8px"><button id="addBtn">Adicionar</button><button id="clearBtn">Limpar</button></div>
+
+    <h4 style="margin-top:12px">Juros de atraso</h4>
+    <label>Após 5 dias (%)</label><input id="late5" type="number" value="0">
+    <label>Após 10 dias (%)</label><input id="late10" type="number" value="0">
+    <label>Após 15 dias (%)</label><input id="late15" type="number" value="15">
+    <label>Após 20 dias (%)</label><input id="late20" type="number" value="0">
+    <label>Após 25 dias (%)</label><input id="late25" type="number" value="0">
+    <label>Após 30 dias (%)</label><input id="late30" type="number" value="30">
+
+    <h4 style="margin-top:12px">Lembretes</h4>
+    <label>Antecedência (dias)</label><select id="reminderDays"><option value="1">1</option><option value="3">3</option><option value="7">7</option></select>
+  </div>
+
+  <div class="card">
+    <h3>Dashboard</h3>
+    <div class="metric-grid">
+      <div class="metric" id="cardTotal"><h4>Total a receber</h4><div id="totalAmount">R$ 0,00</div></div>
+      <div class="metric" id="cardOverdue"><h4>Em atraso</h4><div id="totalOverdue">R$ 0,00</div></div>
+      <div class="metric" id="cardPaid"><h4>Recebido</h4><div id="totalPaid">R$ 0,00</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Devedores</h3>
+    <div style="display:flex;gap:8px"><input id="search" placeholder="Pesquisar"><select id="filter"><option value="all">Todos</option><option value="overdue">Atrasados</option><option value="parcel">Parcelados</option><option value="paid">Pagos</option></select></div>
+    <table class="table" id="debtsTable"><thead><tr><th>Nome</th><th>Valor</th><th>Saldo</th><th>Venc.</th><th>Atraso</th><th>Ação</th></tr></thead><tbody id="debtsBody"></tbody></table>
+    <div id="emptyMsg">Nenhuma dívida</div>
+  </div>
+
+  <div id="modal" class="modal"><div class="box" id="modalContent"></div></div>
+  <div id="toast" class="toast" style="display:none"></div>
+</div>
+
+<script>
+// Basic app logic - simplified but implementing requested features
+const $ = id=>document.getElementById(id);
+const KEY = 'cobrador_v2';
+let debts = JSON.parse(localStorage.getItem(KEY)||'[]');
+
+function save(){ localStorage.setItem(KEY, JSON.stringify(debts)); }
+function currency(v){ return Number(v||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'}); }
+function daysBetween(d1,d2){ return Math.floor((d2-d1)/(24*60*60*1000)); }
+
+function calc(d){
+  const now = new Date(); const due = new Date(d.dueDate+'T00:00:00');
+  const overdue = Math.max(0, daysBetween(due, now));
+  const lateLevels = [{d:5,p: Number($('late5').value)||0},{d:10,p:Number($('late10').value)||0},{d:15,p:Number($('late15').value)||0},{d:20,p:Number($('late20').value)||0},{d:25,p:Number($('late25').value)||0},{d:30,p:Number($('late30').value)||0}];
+  let extra=0; for(let i=lateLevels.length-1;i>=0;i--){ if(overdue>=lateLevels[i].d){ extra=lateLevels[i].p; break; } }
+  const base = Number(d.interest||0);
+  if(d.type==='parcel'){ // compute remaining across unpaid parcels
+    const remaining = d.parcels.reduce((s,p)=> s + (p.paid?0:p.amount),0);
+    const interestAmt = remaining * ((base+extra)/100);
+    return {overdue, remaining, interestAmt, total: remaining + interestAmt, extra};
+  } else {
+    const paidSum = (d.payments||[]).reduce((s,p)=>s+Number(p.amount),0);
+    const remaining = Math.max(0, Number(d.principal) - paidSum);
+    const interestAmt = remaining * ((base+extra)/100);
+    return {overdue, remaining, interestAmt, total: remaining + interestAmt, extra};
+  }
+}
+
+function render(){
+  const tbody = $('debtsBody'); tbody.innerHTML=''; let total=0, overdueSum=0, paidSum=0;
+  const q = $('search').value.trim().toLowerCase(); const filter = $('filter').value;
+  let list = debts.slice();
+  if(q) list = list.filter(d=> d.name.toLowerCase().includes(q) || (d.note||'').toLowerCase().includes(q));
+  if(filter==='overdue') list = list.filter(d=> calc(d).overdue>0 && !d.paid);
+  if(filter==='parcel') list = list.filter(d=> d.type==='parcel');
+  if(filter==='paid') list = list.filter(d=> d.paid);
+  if(list.length===0){ $('emptyMsg').style.display='block'; $('debtsTable').style.display='none'; } else { $('emptyMsg').style.display='none'; $('debtsTable').style.display='table'; }
+  list.forEach(d=>{
+    const c = calc(d); total += c.total; if(c.overdue>0) overdueSum += c.total; paidSum += Number(d.paidAmount||0);
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${d.name}</td><td>${currency(Number(d.principal))}</td><td>${currency(c.total)}</td><td>${d.dueDate}</td><td>${c.overdue? c.overdue+' dias':''}</td><td><button onclick="showDetail('${d.id}')">Ver</button></td>`;
+    tbody.appendChild(tr);
+  });
+  $('totalAmount').textContent = currency(total);
+  $('totalOverdue').textContent = currency(overdueSum);
+  $('totalPaid').textContent = currency(paidSum);
+}
+
+function addDebt(){
+  const name = $('name').value.trim(); const principal = Number($('principal').value)||0; const dueDate = $('dueDate').value;
+  const loanDate = $('loanDate').value || new Date().toISOString().slice(0,10); const interest = Number($('interest').value)||30;
+  const note = $('note').value; const type = $('debtType').value;
+  if(!name||!principal||!dueDate){ alert('Preencha nome, valor e vencimento'); return; }
+  const id = 'd_'+Date.now()+Math.random().toString(36).slice(2,6);
+  const d = { id, name, principal, loanDate, dueDate, interest, note, type, payments:[], paid:false, paidAmount:0 };
+  if(type==='parcel'){
+    const count = Math.max(2, Number($('parcelCount').value)||2); const interval = Number($('parcelInterval').value)||30;
+    d.parcels = []; const base = Math.floor((principal/count)*100)/100; let rem = principal - base*count;
+    for(let i=0;i<count;i++){ const dt = new Date(dueDate+'T00:00:00'); dt.setDate(dt.getDate() + interval*i); d.parcels.push({amount: Number((base + (i===count-1?rem:0)).toFixed(2)), due: dt.toISOString().slice(0,10), paid:false}); }
+  }
+  debts.push(d); save(); render(); $('name').value=''; $('principal').value=''; $('dueDate').value=''; $('loanDate').value=''; showToast('Dívida adicionada');
+}
+
+function showDetail(id){
+  const d = debts.find(x=>x.id===id); if(!d) return;
+  const c = calc(d);
+  let html = `<h3>${d.name}</h3><p>Valor: ${currency(d.principal)}</p><p>Saldo atual: ${currency(c.total)}</p><p>Juros extra atual: ${c.extra}%</p><p>Empréstimo: ${d.loanDate} • Venc: ${d.dueDate}</p>`;
+  if(d.type==='parcel'){ html += '<h4>Parcelas</h4><ul>'; d.parcels.forEach((p,i)=> html += `<li>Parcela ${i+1}: ${currency(p.amount)} — Venc: ${p.due} — ${p.paid?'<strong>Pago</strong>':'<em>Em aberto</em>'} ${!p.paid?` <button onclick="payParcel('${d.id}',${i})">Pagar</button>`:''}</li>`); html += '</ul>'; }
+  html += '<h4>Pagamentos</h4><ul>'; (d.payments||[]).forEach(p=> html += `<li>${p.date} — ${currency(p.amount)} — ${p.note||''}</li>`); html += '</ul>';
+  html += `<div style="margin-top:10px"><button onclick="registerPaymentPrompt('${d.id}')">Registrar pagamento</button> <button onclick="markPaid('${d.id}')">Marcar como paga</button> <button onclick="removeDebt('${d.id}')">Apagar</button></div>`;
+  openModal(html);
+}
+
+function openModal(html){ $('modalContent').innerHTML = html; $('modal').style.display='flex'; }
+function closeModal(){ $('modal').style.display='none'; }
+
+function payParcel(id, idx){ const d = debts.find(x=>x.id===id); if(!d) return; const p = d.parcels[idx]; if(confirm('Confirmar pagamento?')){ p.paid=true; d.payments.push({amount:p.amount,date:new Date().toISOString().slice(0,10),note:'Parcela '+(idx+1)}); if(d.parcels.every(x=>x.paid)){ d.paid=true; d.paidAmount = d.parcels.reduce((s,p)=>s+p.amount,0); autoBackupPaid(); } save(); render(); closeModal(); } }
+
+function registerPaymentPrompt(id){ const raw = prompt('Valor pago:'); if(!raw) return; const val = parseFloat(raw.replace(',','.')); if(isNaN(val)) return alert('Valor inválido'); const note = prompt('Observação:')||''; registerPayment(id,val,note); }
+
+function registerPayment(id, amount, note){ const d = debts.find(x=>x.id===id); if(!d) return; d.payments.push({amount, date:new Date().toISOString().slice(0,10), note}); const paidSum = d.payments.reduce((s,p)=>s+p.amount,0); if(d.type==='single' && paidSum >= d.principal - 0.0001){ d.paid=true; d.paidAmount = paidSum; autoBackupPaid(); } save(); render(); closeModal(); showToast('Pagamento registrado'); }
+
+function markPaid(id){ const d = debts.find(x=>x.id===id); if(!d) return; if(!confirm('Confirmar quitação da dívida?')) return; const c = calc(d); d.payments.push({amount:c.total,date:new Date().toISOString().slice(0,10),note:'Quitado'}); d.paid=true; d.paidAmount = (d.paidAmount||0) + c.total; autoBackupPaid(); save(); render(); closeModal(); showToast('Dívida marcada como paga'); }
+
+function removeDebt(id){ if(!confirm('Apagar dívida?')) return; debts = debts.filter(d=>d.id!==id); save(); render(); closeModal(); }
+
+function autoBackupPaid(){ try{ const paid = debts.filter(d=>d.paid); const blob = new Blob([JSON.stringify(paid,null,2)],{type:'application/json'}); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'backup_paid_'+new Date().toISOString().slice(0,10)+'.json'; document.body.appendChild(a); a.click(); a.remove(); }catch(e){console.error(e);} }
+
+function showToast(msg){ const t = $('toast'); t.textContent = msg; t.style.display='block'; setTimeout(()=>t.style.display='none',4000); }
+
+function askNotify(){ if(!('Notification' in window)){ alert('Navegador não suporta notificações'); return; } Notification.requestPermission().then(p=>{ if(p==='granted'){ showToast('Notificações ativadas'); localStorage.setItem('notify', '1'); checkUrgent(); } else showToast('Permissão de notificação negada'); }); }
+
+function checkUrgent(){
+  if(localStorage.getItem('notify')!=='1') return;
+  const urgent = [5,10,15,20,25,30]; const now = new Date();
+  let toNotify = [];
+  debts.forEach(d=>{ if(d.paid) return;
+    if(d.type==='parcel'){ d.parcels.forEach(p=>{ const due = new Date(p.due+'T00:00:00'); const overdue = Math.max(0, daysBetween(due,now)); const daysToDue = Math.ceil((due-now)/(24*60*60*1000));
+      if(daysToDue===1) toNotify.push({title:`⏰ Parcela vence amanhã: ${d.name}`, body:`${currency(p.amount)}`});
+      if(urgent.includes(overdue)) toNotify.push({title:`⚠️ Parcela em atraso: ${d.name}`, body:`${overdue} dias — ${currency(p.amount)}`});
+    }); } else {
+      const due = new Date(d.dueDate+'T00:00:00'); const overdue = Math.max(0, daysBetween(due,now)); const daysToDue = Math.ceil((due-now)/(24*60*60*1000));
+      if(daysToDue===1) toNotify.push({title:`⏰ Dívida vence amanhã: ${d.name}`, body: currency(calc(d).total)});
+      if(urgent.includes(overdue)) toNotify.push({title:`⚠️ Dívida em atraso: ${d.name}`, body: `${overdue} dias — ${currency(calc(d).total)}`});
+    }
+  });
+  // dedupe by name and prefer overdue
+  const byName = {}; toNotify.forEach(n=>{ const key = n.title.split(':')[1]||n.title; if(!byName[key] || (byName[key].title.includes('atraso') && !n.title.includes('atraso'))) byName[key]=n; });
+  Object.values(byName).slice(0,6).forEach(n=>{ try{ new Notification(n.title, {body:n.body}); }catch(e){ showToast(n.title+' — '+n.body); } });
+}
+
+$('addBtn').addEventListener('click', addDebt);
+$('clearBtn').addEventListener('click', ()=>{ $('name').value=''; $('principal').value=''; $('dueDate').value=''; $('loanDate').value=''; });
+$('debtType').addEventListener('change', ()=>{$('parcelOptions').style.display = $('debtType').value==='parcel'?'block':'none'});
+$('btnNotify').addEventListener('click', askNotify);
+$('search').addEventListener('input', render);
+
+document.addEventListener('DOMContentLoaded', ()=>{ render(); if(localStorage.getItem('notify')==='1') checkUrgent(); setInterval(()=>{ if(localStorage.getItem('notify')==='1') checkUrgent(); }, 60*1000);
+  // wire metric clicks
+  $('cardOverdue')?.addEventListener('click', ()=>{ const list = debts.filter(d=> !d.paid && calc(d).overdue>0); if(list.length===0) return alert('Nenhum em atraso'); let html='<h3>Atrasadas</h3><ul>'; list.forEach(d=> html += `<li>${d.name} — ${currency(calc(d).total)} — Venc: ${d.dueDate}</li>`); html += '</ul>'; openModal(html); });
+  $('cardTotal')?.addEventListener('click', ()=>{ const list = debts.filter(d=> !d.paid); let html='<h3>Em aberto</h3><ul>'; list.forEach(d=> html += `<li>${d.name} — ${currency(calc(d).total)}</li>`); html += '</ul>'; openModal(html); });
+  $('cardPaid')?.addEventListener('click', ()=>{ const list = debts.filter(d=> d.paid); if(list.length===0) return alert('Nenhum pago ainda'); let html='<h3>Recebido</h3><ul>'; list.forEach(d=> html += `<li>${d.name} — ${currency(d.paidAmount||0)} — Pago em: ${d.paidAt||'-'}</li>`); html += '</ul>'; openModal(html); });
+});
+
+</script>
+</body></html>
